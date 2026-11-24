@@ -6,12 +6,14 @@
 #include "distance_sensors.h"
 #include "micromaus_config.h"
 #include "floodfill_fahrt.h"
+#include "wand_fahrt.h"
 #include "stm32f4xx.h"
 
 #define FAHRMODUS_TEST             0U
 #define FAHRMODUS_FLOODFILL        1U
 #define FAHRMODUS_TOF_TEST         2U
-#define FAHRMODUS                  FAHRMODUS_TOF_TEST /* hier umschalten und neu flashen */
+#define FAHRMODUS_WAND             3U
+#define FAHRMODUS                  FAHRMODUS_WAND /* hier umschalten und neu flashen */
 
 /* ToF-Test: Abstand links (mm) steuert Drehzahl von MOTOR_2. */
 #define TOF_STOP_MM                40U
@@ -168,13 +170,16 @@ int main(void)
     uart_print_number(POLPAARE);
     uart_print("\r\nLinks: Encoder AL=PA15, BL=PB3; Motor 1 vorwaerts.\r\n");
     uart_print("Rechts: Encoder AR=PB7, BR=PB6; Motor 2 rueckwaerts.\r\n");
-    uart_print(FAHRMODUS == FAHRMODUS_TEST ? "Modus: Test\r\n" :
+    uart_print(FAHRMODUS == FAHRMODUS_TEST     ? "Modus: Test\r\n" :
                FAHRMODUS == FAHRMODUS_TOF_TEST ? "Modus: ToF-Test (links+vorne)\r\n" :
+               FAHRMODUS == FAHRMODUS_WAND     ? "Modus: Wandfolger 100mm (PD)\r\n" :
                                                  "Modus: Floodfill\r\n");
 
     pc13_set(true);
     if (FAHRMODUS == FAHRMODUS_FLOODFILL) {
         floodfill_fahren();
+    } else if (FAHRMODUS == FAHRMODUS_WAND) {
+        wand_fahren();
     }
     while (1) {
         uint32_t now = millis();
