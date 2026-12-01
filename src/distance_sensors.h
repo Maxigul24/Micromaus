@@ -18,6 +18,8 @@ typedef struct {
     uint16_t distance_mm;
 } distance_reading_t;
 
+void distance_sensors_set_modus(uint8_t modus);
+uint8_t distance_sensors_get_modus(void);
 void distance_sensors_init(void);
 void distance_sensors_update(uint32_t now);
 bool distance_sensors_get(distance_sensor_id_t id, distance_reading_t *reading);

@@ -15,8 +15,28 @@
 #include "stm32f4xx.h"
 
 #define SYSCLK_HZ 16000000UL
+#define USART6_RX_BUF_SIZE 256U /* Zweierpotenz fuer schnellen Ringpuffer */
 
 static volatile uint32_t ticks;
+static volatile uint8_t usart6_rx_buf[USART6_RX_BUF_SIZE];
+static volatile uint16_t usart6_rx_head;
+static volatile uint16_t usart6_rx_tail;
+static bool uart_debug_enabled = true;
+
+void USART6_IRQHandler(void)
+{
+    uint32_t sr = USART6->SR;
+    if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
+        uint8_t b = (uint8_t)USART6->DR;
+        if (sr & USART_SR_RXNE) {
+            uint16_t next = (uint16_t)((usart6_rx_head + 1U) & (USART6_RX_BUF_SIZE - 1U));
+            if (next != usart6_rx_tail) {
+                usart6_rx_buf[usart6_rx_head] = b;
+                usart6_rx_head = next;
+            }
+        }
+    }
+}
 
 void SysTick_Handler(void)
 {
@@ -280,8 +300,60 @@ void pc13_set(bool high)
     }
 }
 
+void usart6_lidar_init(void)
+{
+    /* Debug-Ausgaben abschalten, da PC6 jetzt am RPLIDAR-RX haengt. */
+    uart_debug_enabled = false;
+    NVIC_DisableIRQ(USART6_IRQn);
+    USART6->CR1 = 0;
+
+    /* PC6 = USART6_TX (AF8), PC7 = USART6_RX (AF8, Pull-Up) */
+    GPIOC->MODER  = (GPIOC->MODER & ~((3U << (6 * 2)) | (3U << (7 * 2)))) |
+                    (2U << (6 * 2)) | (2U << (7 * 2));
+    GPIOC->PUPDR  = (GPIOC->PUPDR & ~(3U << (7 * 2))) | (1U << (7 * 2));
+    GPIOC->AFR[0] = (GPIOC->AFR[0] & ~((0xFU << (6 * 4)) | (0xFU << (7 * 4)))) |
+                    (8U << (6 * 4)) | (8U << (7 * 4));
+
+    usart6_rx_head = 0;
+    usart6_rx_tail = 0;
+
+    /* 460800 Baud bei 16 MHz -> BRR = 35 (Abweichung -0,79 %) */
+    USART6->BRR = (SYSCLK_HZ + 230400UL) / 460800UL;
+    USART6->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
+
+    NVIC_SetPriority(USART6_IRQn, 1); /* ueber Encoder-EXTI (2) und TIM5 (3) */
+    NVIC_EnableIRQ(USART6_IRQn);
+}
+
+void usart6_write(const uint8_t *data, uint16_t len)
+{
+    for (uint16_t i = 0; i < len; i++) {
+        while (!(USART6->SR & USART_SR_TXE)) {}
+        USART6->DR = data[i];
+    }
+}
+
+bool usart6_read_byte(uint8_t *byte)
+{
+    uint16_t tail = usart6_rx_tail;
+    if (tail == usart6_rx_head) {
+        return false;
+    }
+    *byte = usart6_rx_buf[tail];
+    usart6_rx_tail = (uint16_t)((tail + 1U) & (USART6_RX_BUF_SIZE - 1U));
+    return true;
+}
+
+void usart6_flush_rx(void)
+{
+    usart6_rx_tail = usart6_rx_head;
+}
+
 void uart_print(const char *s)
 {
+    if (!uart_debug_enabled) {
+        return;
+    }
     while (*s) {
         while (!(USART6->SR & USART_SR_TXE)) {}
         USART6->DR = (uint8_t)*s++;

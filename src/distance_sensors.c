@@ -1,5 +1,7 @@
 #include "distance_sensors.h"
+#include "micromaus_config.h"
 #include "platform.h"
+#include "rplidar_c1.h"
 #include "vl53l0x.h"
 
 #define TOF_STARTUP_DELAY_MS       15U
@@ -26,8 +28,28 @@ static bool measurement_active;
 static uint32_t measurement_started_ms;
 static uint32_t last_poll_ms;
 
+static uint8_t sensor_modus = SENSOR_MODUS;
+
+void distance_sensors_set_modus(uint8_t modus)
+{
+    sensor_modus = modus;
+}
+
+uint8_t distance_sensors_get_modus(void)
+{
+    return sensor_modus;
+}
+
 void distance_sensors_init(void)
 {
+    if (sensor_modus == SENSOR_MODUS_LIDAR) {
+        for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
+            tof_xshut_set(sensors[i].platform_id, false);
+        }
+        rplidar_c1_init();
+        return;
+    }
+
     for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
         tof_xshut_set(sensors[i].platform_id, false);
     }
@@ -55,6 +77,11 @@ void distance_sensors_init(void)
 
 void distance_sensors_update(uint32_t now)
 {
+    if (sensor_modus == SENSOR_MODUS_LIDAR) {
+        rplidar_c1_update(now);
+        return;
+    }
+
     if (measurement_active) {
         if (now - last_poll_ms < TOF_POLL_INTERVAL_MS) return;
         last_poll_ms = now;
@@ -118,6 +145,10 @@ void distance_sensors_update(uint32_t now)
 
 bool distance_sensors_get(distance_sensor_id_t id, distance_reading_t *reading)
 {
+    if (sensor_modus == SENSOR_MODUS_LIDAR) {
+        return rplidar_c1_get(id, reading);
+    }
+
     if (reading == 0 || (uint32_t)id >= DISTANCE_SENSOR_COUNT) {
         return false;
     }

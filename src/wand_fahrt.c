@@ -31,8 +31,8 @@
 /* PD-Regler fuer Wandabstand (Fehler in mm, positiv = nach links lenken).
  * Einstellen: erst KP erhoehen bis die Maus leicht pendelt, dann KD erhoehen. */
 #define PD_INTERVALL_MS        100U
-#define KP_X10                 3    /* 0,4 RPM pro mm Fehler */
-#define KD_X100                8    /* 0,08 RPM pro mm/s */
+#define KP_X10                 4    /* 0,4 RPM pro mm Fehler */
+#define KD_X100                10    /* 0,08 RPM pro mm/s */
 #define PD_MAX_RPM             25   /* maximale Lenkkorrektur pro Rad */
 
 /* 90 Grad auf der Stelle: Bogen pi * Spur / 4 (pi kuerzt sich heraus). */

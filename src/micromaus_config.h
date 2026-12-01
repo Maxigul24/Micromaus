@@ -23,4 +23,15 @@
 #define SPURWEITE_MM               100
 #define ZELLE_MM                   200
 
+/* Abstandssensor-Quelle fuer alle Fahrmodi (Wandfolger, Floodfill, ToF-Test).
+ * Im LiDAR-Modus nutzt der RPLIDAR C1 USART6 (PC6=TX, PC7=RX, 460800 Baud),
+ * Debug-Ausgaben ueber PC6 sind dann automatisch stummgeschaltet. */
+#define SENSOR_MODUS_TOF           0U  /* 3x VL53L0X ueber I2C3 */
+#define SENSOR_MODUS_LIDAR         1U  /* SLAMTEC RPLIDAR C1 ueber USART6 */
+#define SENSOR_MODUS               SENSOR_MODUS_LIDAR /* hier umschalten */
+
+/* Einbauwinkel-Korrektur fuer den RPLIDAR C1 in Grad (0..359, im Uhrzeigersinn).
+ * 0 = Pfeil/0-Grad-Markierung des LiDAR zeigt nach vorne (Kabel hinten). */
+#define LIDAR_WINKEL_OFFSET_GRAD   0
+
 #endif

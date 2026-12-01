@@ -26,6 +26,12 @@ void uart_print(const char *s);
 void uart_print_number(uint32_t n);
 void uart_print_int(int32_t n);
 
+/* USART6 im LiDAR-Modus (PC6=TX, PC7=RX, 460800 Baud, RX-Ringpuffer per IRQ) */
+void usart6_lidar_init(void);
+void usart6_write(const uint8_t *data, uint16_t len);
+bool usart6_read_byte(uint8_t *byte);
+void usart6_flush_rx(void);
+
 /* Signalausgang PC13 (HIGH wenn < 30mm, sonst LOW) */
 void pc13_set(bool high);
 
