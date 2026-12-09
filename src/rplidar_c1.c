@@ -4,13 +4,6 @@
  * Schnittstelle: USART6 (PC6=TX -> LiDAR RX gruen, PC7=RX <- LiDAR TX gelb)
  *                460800 Baud, 8N1, 3,3V TTL.
  *
- * Protokoll (Standard-SCAN 0xA5 0x20):
- *   Antwort-Deskriptor (7 Bytes): A5 5A 05 00 00 40 81
- *   Danach fortlaufend 5-Byte-Messpakete (Little Endian):
- *     Byte 0: Bit 0 = S (neuer Scan), Bit 1 = !S, Bits 7..2 = Quality
- *     Byte 1..2: Bit 0 = Checkbit (muss 1 sein), Bits 15..1 = angle_q6 (Grad * 64)
- *     Byte 3..4: distance_q2 (mm * 4, 0 = ungueltig / ausser Reichweite)
- *
  * Koordinatensystem (Datenblatt S. 11, Uhrzeigersinn):
  *   0 Grad = vorne, 90 Grad = rechts, 180 Grad = hinten, 270 Grad = links.
  */
@@ -18,11 +11,24 @@
 #include "micromaus_config.h"
 #include "platform.h"
 
-#define LIDAR_SEKTOR_HALB_GRAD     8U     /* +/- 8 Grad Fenster um 0 / 90 / 270 Grad */
+#define LIDAR_SEKTOR_HALB_GRAD     8U     /* +/- 8 Grad fuer L / V / R */
+#define LIDAR_MIN_DIST_MM          60U    /* unter 60 mm: Blindbereich (50 mm) / eigenes Chassis */
+#define LIDAR_MIN_PUNKTE           3U     /* mind. 3 Strahlen pro Sektor gegen Einzel-Ausreisser */
+#define LIDAR_TILT_MAX_MM          650U   /* Reichweite fuer Wand-Schraege-Berechnung */
+#define LIDAR_TILT_CLAMP_MM        120    /* begrenzt Schraege-Sprung an Wandkanten */
 #define LIDAR_OUT_OF_RANGE_MM      8190U  /* kompatibel zu VL53L0X "ausser Reichweite" */
 #define LIDAR_TIMEOUT_MS           1000U
-#define LIDAR_SCAN_PUBLISH_MS      200U   /* Fallback-Veroeffentlichung falls S-Bit fehlt */
+#define LIDAR_SCAN_PUBLISH_MS      200U   /* Fallback falls S-Bit einmal verpasst wurde */
 #define LIDAR_DESC_TIMEOUT_MS      1200U
+
+/* 4 Teilsektoren fuer Wand-Schraege:
+ * 0 = L vorne (285..295), 1 = L hinten (245..255),
+ * 2 = R vorne (65..75),   3 = R hinten (105..115) */
+#define TILT_L_FWD                 0U
+#define TILT_L_BWD                 1U
+#define TILT_R_FWD                 2U
+#define TILT_R_BWD                 3U
+#define TILT_COUNT                 4U
 
 static const uint8_t cmd_stop[2] = { 0xA5U, 0x25U };
 static const uint8_t cmd_scan[2] = { 0xA5U, 0x20U };
@@ -31,31 +37,50 @@ static const uint8_t expected_desc[7] = {
 };
 
 static bool lidar_initialized;
-static bool lidar_valid;
+volatile bool lidar_valid; /* non-static fuer direkten Zugriff im PIO-Debugger (Watch) */
+static bool lidar_got_sample;
+static uint32_t lidar_scan_count;
 static uint32_t last_packet_ms;
 static uint32_t last_publish_ms;
+static uint32_t last_retry_ms;
 
-/* Aktuell laufender Scan (Minimum pro Sektor) und veroeffentlichte Werte */
-static uint16_t cur_min_mm[DISTANCE_SENSOR_COUNT];
-static uint16_t pub_dist_mm[DISTANCE_SENSOR_COUNT];
+static uint32_t cur_sum_mm[DISTANCE_SENSOR_COUNT];
+static uint16_t cur_cnt[DISTANCE_SENSOR_COUNT];
+volatile uint16_t pub_dist_mm[DISTANCE_SENSOR_COUNT]; /* [0]=L, [1]=V, [2]=R in mm */
 
-/* 5-Byte-Synchronisationspuffer fuer den Paketstream */
+static uint32_t tilt_sum_mm[TILT_COUNT];
+static uint16_t tilt_cnt[TILT_COUNT];
+static uint16_t pub_tilt_mm[TILT_COUNT];
+
 static uint8_t pkt[5];
 static uint8_t pkt_len;
 
 static void reset_current_scan(void)
 {
     for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
-        cur_min_mm[i] = 0xFFFFU;
+        cur_sum_mm[i] = 0;
+        cur_cnt[i] = 0;
+    }
+    for (uint8_t i = 0; i < TILT_COUNT; i++) {
+        tilt_sum_mm[i] = 0;
+        tilt_cnt[i] = 0;
     }
 }
 
 static void publish_scan(uint32_t now)
 {
     for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
-        pub_dist_mm[i] = (cur_min_mm[i] == 0xFFFFU) ? LIDAR_OUT_OF_RANGE_MM : cur_min_mm[i];
+        pub_dist_mm[i] = (cur_cnt[i] < LIDAR_MIN_PUNKTE)
+                             ? LIDAR_OUT_OF_RANGE_MM
+                             : (uint16_t)(cur_sum_mm[i] / cur_cnt[i]);
+    }
+    for (uint8_t i = 0; i < TILT_COUNT; i++) {
+        pub_tilt_mm[i] = (tilt_cnt[i] < 2U)
+                             ? LIDAR_OUT_OF_RANGE_MM
+                             : (uint16_t)(tilt_sum_mm[i] / tilt_cnt[i]);
     }
     lidar_valid = true;
+    lidar_scan_count++;
     last_publish_ms = now;
     reset_current_scan();
 }
@@ -100,30 +125,46 @@ static void process_sample(uint8_t b0, uint8_t b1, uint8_t b2,
     uint16_t dist_q2 = (uint16_t)(((uint16_t)b4 << 8) | b3);
     uint16_t dist_mm = dist_q2 >> 2;
 
-    if (new_scan) {
+    if (new_scan && lidar_got_sample) {
         publish_scan(now);
     }
 
+    lidar_got_sample = true;
     last_packet_ms = now;
 
-    if (quality == 0U || dist_mm == 0U) {
+    /* Ungueltige Punkte sowie Nahreflexionen (< 60 mm am eigenen Chassis) ignorieren. */
+    if (quality == 0U || dist_mm < LIDAR_MIN_DIST_MM) {
         return;
     }
 
-    int8_t sektor = -1;
+    /* Hauptsektoren: Vorne (0 Grad), Rechts (90 Grad), Links (270 Grad) */
     if (angle_deg <= LIDAR_SEKTOR_HALB_GRAD ||
         angle_deg >= (360U - LIDAR_SEKTOR_HALB_GRAD)) {
-        sektor = (int8_t)DISTANCE_SENSOR_FRONT;
+        cur_sum_mm[DISTANCE_SENSOR_FRONT] += dist_mm;
+        cur_cnt[DISTANCE_SENSOR_FRONT]++;
     } else if (angle_deg >= (90U - LIDAR_SEKTOR_HALB_GRAD) &&
                angle_deg <= (90U + LIDAR_SEKTOR_HALB_GRAD)) {
-        sektor = (int8_t)DISTANCE_SENSOR_RIGHT;
+        cur_sum_mm[DISTANCE_SENSOR_RIGHT] += dist_mm;
+        cur_cnt[DISTANCE_SENSOR_RIGHT]++;
     } else if (angle_deg >= (270U - LIDAR_SEKTOR_HALB_GRAD) &&
                angle_deg <= (270U + LIDAR_SEKTOR_HALB_GRAD)) {
-        sektor = (int8_t)DISTANCE_SENSOR_LEFT;
+        cur_sum_mm[DISTANCE_SENSOR_LEFT] += dist_mm;
+        cur_cnt[DISTANCE_SENSOR_LEFT]++;
     }
 
-    if (sektor >= 0 && dist_mm < cur_min_mm[sektor]) {
-        cur_min_mm[sektor] = dist_mm;
+    /* Teilsektoren fuer Wand-Schraege (+/-20 Grad um 90 bzw. 270 Grad) */
+    if (angle_deg >= 285U && angle_deg <= 295U) {
+        tilt_sum_mm[TILT_L_FWD] += dist_mm;
+        tilt_cnt[TILT_L_FWD]++;
+    } else if (angle_deg >= 245U && angle_deg <= 255U) {
+        tilt_sum_mm[TILT_L_BWD] += dist_mm;
+        tilt_cnt[TILT_L_BWD]++;
+    } else if (angle_deg >= 65U && angle_deg <= 75U) {
+        tilt_sum_mm[TILT_R_FWD] += dist_mm;
+        tilt_cnt[TILT_R_FWD]++;
+    } else if (angle_deg >= 105U && angle_deg <= 115U) {
+        tilt_sum_mm[TILT_R_BWD] += dist_mm;
+        tilt_cnt[TILT_R_BWD]++;
     }
 }
 
@@ -133,13 +174,17 @@ bool rplidar_c1_init(void)
 
     lidar_initialized = false;
     lidar_valid = false;
+    lidar_got_sample = false;
+    lidar_scan_count = 0;
     pkt_len = 0;
     reset_current_scan();
     for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
         pub_dist_mm[i] = LIDAR_OUT_OF_RANGE_MM;
     }
+    for (uint8_t i = 0; i < TILT_COUNT; i++) {
+        pub_tilt_mm[i] = LIDAR_OUT_OF_RANGE_MM;
+    }
 
-    /* RPLIDAR C1 benoetigt nach dem Einschalten kurz Zeit zum Hochfahren. */
     delay_ms(500);
 
     for (uint8_t versuch = 0; versuch < 2U; versuch++) {
@@ -156,12 +201,26 @@ bool rplidar_c1_init(void)
         }
     }
 
+    last_retry_ms = millis();
     return false;
 }
 
 void rplidar_c1_update(uint32_t now)
 {
     if (!lidar_initialized) {
+        if (now - last_retry_ms >= 1500U) {
+            last_retry_ms = now;
+            usart6_write(cmd_stop, sizeof(cmd_stop));
+            delay_ms(20);
+            usart6_flush_rx();
+            pkt_len = 0;
+            usart6_write(cmd_scan, sizeof(cmd_scan));
+            if (wait_scan_descriptor(200U)) {
+                lidar_initialized = true;
+                last_packet_ms = millis();
+                last_publish_ms = last_packet_ms;
+            }
+        }
         return;
     }
 
@@ -179,7 +238,6 @@ void rplidar_c1_update(uint32_t now)
                 pkt[1] = b;
                 pkt_len = 2U;
             } else {
-                /* Resynchronisieren: aktuelles Byte koennte Byte 0 sein. */
                 uint8_t s = b & 0x01U;
                 uint8_t s_inv = (b >> 1) & 0x01U;
                 if (s != s_inv) {
@@ -198,11 +256,24 @@ void rplidar_c1_update(uint32_t now)
         }
     }
 
-    if (now - last_packet_ms > LIDAR_TIMEOUT_MS) {
+    if (!lidar_got_sample || now - last_packet_ms > LIDAR_TIMEOUT_MS) {
         lidar_valid = false;
     } else if (now - last_publish_ms >= LIDAR_SCAN_PUBLISH_MS) {
         publish_scan(now);
     }
+}
+
+void rplidar_c1_flush_scan(void)
+{
+    /* KEIN usart6_flush_rx(), damit die 5-Byte-Paketsynchronisation erhalten bleibt!
+     * Nur laufende Sektor-Summen leeren; die naechste volle Umdrehung liefert frische Werte. */
+    reset_current_scan();
+    last_publish_ms = millis();
+}
+
+uint32_t rplidar_c1_get_scan_count(void)
+{
+    return lidar_scan_count;
 }
 
 bool rplidar_c1_get(distance_sensor_id_t id, distance_reading_t *reading)
@@ -213,5 +284,35 @@ bool rplidar_c1_get(distance_sensor_id_t id, distance_reading_t *reading)
     reading->initialized = lidar_initialized;
     reading->valid = lidar_valid;
     reading->distance_mm = pub_dist_mm[id];
+    return true;
+}
+
+bool rplidar_c1_get_wall_tilt(distance_sensor_id_t side, int32_t *tilt_mm)
+{
+    if (!lidar_initialized || !lidar_valid || tilt_mm == 0) {
+        return false;
+    }
+    int32_t diff;
+    if (side == DISTANCE_SENSOR_LEFT) {
+        uint16_t fwd = pub_tilt_mm[TILT_L_FWD];
+        uint16_t bwd = pub_tilt_mm[TILT_L_BWD];
+        if (fwd >= LIDAR_TILT_MAX_MM || bwd >= LIDAR_TILT_MAX_MM) {
+            return false;
+        }
+        diff = (int32_t)fwd - (int32_t)bwd;
+    } else if (side == DISTANCE_SENSOR_RIGHT) {
+        uint16_t fwd = pub_tilt_mm[TILT_R_FWD];
+        uint16_t bwd = pub_tilt_mm[TILT_R_BWD];
+        if (fwd >= LIDAR_TILT_MAX_MM || bwd >= LIDAR_TILT_MAX_MM) {
+            return false;
+        }
+        diff = (int32_t)bwd - (int32_t)fwd;
+    } else {
+        return false;
+    }
+
+    if (diff > LIDAR_TILT_CLAMP_MM) diff = LIDAR_TILT_CLAMP_MM;
+    if (diff < -LIDAR_TILT_CLAMP_MM) diff = -LIDAR_TILT_CLAMP_MM;
+    *tilt_mm = diff;
     return true;
 }

@@ -22,6 +22,7 @@ void distance_sensors_set_modus(uint8_t modus);
 uint8_t distance_sensors_get_modus(void);
 void distance_sensors_init(void);
 void distance_sensors_update(uint32_t now);
+void distance_sensors_flush(void);
 bool distance_sensors_get(distance_sensor_id_t id, distance_reading_t *reading);
 
 #endif

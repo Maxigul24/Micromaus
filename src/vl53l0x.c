@@ -1,4 +1,4 @@
-﻿/*
+/*
  * vl53l0x.c - Minimaltreiber VL53L0X
  *
  * ST veroeffentlicht kein Registerhandbuch. Die Sequenzen stammen aus
@@ -11,6 +11,7 @@
 #define TIMEOUT_MS  100
 
 static bool ok;             /* false sobald ein I2C-Zugriff scheitert */
+volatile uint8_t vl53_last_err; /* 0=ok, 1=id, 2=spad_wait, 3=b0_rd, 4=b0_wr, 5=vhv, 6=phase, 7=ok, 8=addr */
 
 static void wr(vl53l0x_t *sensor, uint8_t reg, uint8_t val)
 {
@@ -86,7 +87,8 @@ bool vl53l0x_init(vl53l0x_t *sensor, uint8_t address)
     sensor->address = DEFAULT_ADDR;
     sensor->stop_var = 0;
     ok = true;
-    if (rd(sensor, 0xC0) != 0xEE) return false;  /* Model-ID pruefen */
+    vl53_last_err = 0;
+    if (rd(sensor, 0xC0) != 0xEE) { vl53_last_err = 1; return false; }  /* Model-ID pruefen */
 
     wr(sensor, 0x89, rd(sensor, 0x89) | 0x01);   /* I/O 2V8-Modus */
     wr(sensor, 0x88, 0x00);                      /* Standard-I2C */
@@ -96,7 +98,7 @@ bool vl53l0x_init(vl53l0x_t *sensor, uint8_t address)
     sensor->stop_var = rd(sensor, 0x91);
     wr(sensor, 0xFF, 0x06); wr(sensor, 0x83, rd(sensor, 0x83) | 0x04);
     wr(sensor, 0xFF, 0x07); wr(sensor, 0x81, 0x01); wr(sensor, 0x80, 0x01); wr(sensor, 0x94, 0x6B); wr(sensor, 0x83, 0x00);
-    if (!wait_set(sensor, 0x83, 0xFF)) return false;
+    if (!wait_set(sensor, 0x83, 0xFF)) { vl53_last_err = 2; return false; }
     wr(sensor, 0x83, 0x01);
     uint8_t info = rd(sensor, 0x92);             /* Bit7: Aperture, Bit0-6: Anzahl */
     wr(sensor, 0x81, 0x00); wr(sensor, 0xFF, 0x06); wr(sensor, 0x83, rd(sensor, 0x83) & ~0x04);
@@ -105,7 +107,7 @@ bool vl53l0x_init(vl53l0x_t *sensor, uint8_t address)
 
     /* Nur die ersten 'count' SPADs (ab 'first') aktiv lassen */
     uint8_t map[7] = { 0xB0 };                   /* map[0] = Registeradresse */
-    if (!i2c_read(sensor->address, 0xB0, &map[1], 6)) return false;
+    if (!i2c_read(sensor->address, 0xB0, &map[1], 6)) { vl53_last_err = 3; return false; }
     wr(sensor, 0xFF, 0x01); wr(sensor, 0x4F, 0x00); wr(sensor, 0x4E, 0x2C); wr(sensor, 0xFF, 0x00); wr(sensor, 0xB6, 0xB4);
 
     uint8_t count = info & 0x7F;
@@ -118,7 +120,7 @@ bool vl53l0x_init(vl53l0x_t *sensor, uint8_t address)
         if (i < first || n == count) *byte &= (uint8_t)~bit;
         else if (*byte & bit)        n++;
     }
-    if (!i2c_write(sensor->address, map, 7)) return false;
+    if (!i2c_write(sensor->address, map, 7)) { vl53_last_err = 4; return false; }
 
     for (uint32_t i = 0; i < sizeof(tuning) / 2; i++)
         wr(sensor, tuning[i][0], tuning[i][1]);
@@ -126,13 +128,13 @@ bool vl53l0x_init(vl53l0x_t *sensor, uint8_t address)
     wr(sensor, 0x0A, 0x04);                      /* Status "Messung fertig" in 0x13 */
     wr(sensor, 0x0B, 0x01);
 
-    wr(sensor, 0x01, 0x01); if (!calibrate(sensor, 0x40)) return false; /* VHV */
-    wr(sensor, 0x01, 0x02); if (!calibrate(sensor, 0x00)) return false; /* Phase */
+    wr(sensor, 0x01, 0x01); if (!calibrate(sensor, 0x40)) { vl53_last_err = 5; return false; } /* VHV */
+    wr(sensor, 0x01, 0x02); if (!calibrate(sensor, 0x00)) { vl53_last_err = 6; return false; } /* Phase */
     wr(sensor, 0x01, 0xE8);                      /* normale Mess-Sequenz */
-    if (!ok) return false;
+    if (!ok) { vl53_last_err = 7; return false; }
 
     wr(sensor, 0x8A, address);                   /* neue 7-Bit-I2C-Adresse */
-    if (!ok) return false;
+    if (!ok) { vl53_last_err = 8; return false; }
     sensor->address = address;
     return true;
 }

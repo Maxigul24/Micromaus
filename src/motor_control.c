@@ -20,7 +20,7 @@
 #define KOMMUTIERUNG_CYCLES        (SYSTEMTAKT_HZ / 20000U)
 #define MESSINTERVALL_MS           500U
 #define BLOCKIER_MIN_RPM           20 /* darunter ist die Messung zu grob */
-#define BLOCKIER_FENSTER           2U /* so viele Messungen in Folge zu langsam -> Stopp */
+#define BLOCKIER_FENSTER           3U /* so viele Messungen in Folge zu langsam -> Stopp */
 
 typedef struct {
     motor_id_t motor;
@@ -32,6 +32,7 @@ typedef struct {
     volatile int32_t setpoint_rpm;   /* vom Hauptprogramm gesetzt */
     int32_t ramp_millirpm;           /* aktuell gefahrene Rad-Drehzahl * 1000 */
     uint8_t feedback_enabled;
+    uint8_t encoder_alive;           /* 1 sobald der Encoder tatsaechlich Ticks liefert */
     uint32_t last_commutation;
     uint32_t last_control_ms;
     int32_t window_start_target;     /* Soll-RPM zu Beginn des Messfensters */
@@ -54,6 +55,7 @@ static void init_one(motor_control_t *control, motor_id_t motor,
     control->setpoint_rpm = 0;
     control->ramp_millirpm = 0;
     control->feedback_enabled = closed_loop;
+    control->encoder_alive = 0;
     control->last_commutation = cycles;
     control->last_control_ms = 0;
     control->window_start_target = 0;
@@ -137,6 +139,9 @@ static void update_one(motor_control_t *control, int32_t ticks,
     if (delta_ticks < 0) {
         delta_ticks = -delta_ticks;
     }
+    if (delta_ticks >= 20) {
+        control->encoder_alive = 1;
+    }
     int32_t target_abs = control->status.target_rpm < 0 ?
                          -control->status.target_rpm : control->status.target_rpm;
     int32_t start_abs = control->window_start_target < 0 ?
@@ -155,9 +160,10 @@ static void update_one(motor_control_t *control, int32_t ticks,
 
     /* Unter 1/3 des Sollwerts: Rotor ist aus dem Takt oder blockiert. Mehr Spannung
      * faengt ihn bei voller Feldfrequenz nicht wieder ein, also Feld stoppen.
-     * Erst nach BLOCKIER_FENSTER Messungen in Folge, damit ein Ausreisser nicht stoppt. */
-    if (control->feedback_enabled && expected_rpm >= BLOCKIER_MIN_RPM &&
-        measured_rpm * 3 < expected_rpm) {
+     * Nur aktiv, wenn dieser Encoder auch wirklich Ticks liefert (encoder_alive),
+     * damit ein nicht verbundener zweiter Encoder das Rad nicht nach 1 s abschaltet. */
+    if (control->feedback_enabled && control->encoder_alive &&
+        expected_rpm >= BLOCKIER_MIN_RPM && measured_rpm * 3 < expected_rpm) {
         if (++control->block_count >= BLOCKIER_FENSTER) {
             control->status.blocked = true;
             control->setpoint_rpm = 0;

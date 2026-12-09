@@ -15,7 +15,7 @@
 #include "stm32f4xx.h"
 
 #define SYSCLK_HZ 16000000UL
-#define USART6_RX_BUF_SIZE 256U /* Zweierpotenz fuer schnellen Ringpuffer */
+#define USART6_RX_BUF_SIZE 2048U /* Zweierpotenz (~82 ms Puffer bei 460800 Baud) */
 
 static volatile uint32_t ticks;
 static volatile uint8_t usart6_rx_buf[USART6_RX_BUF_SIZE];

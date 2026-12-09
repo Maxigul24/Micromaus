@@ -54,8 +54,18 @@ void distance_sensors_init(void)
         tof_xshut_set(sensors[i].platform_id, false);
     }
 
+    /* Rechts zuerst initialisieren: falls TOF_XSHUT_R (PC1) nicht trennt und R
+     * dauerhaft auf 0x29 wach bleibt, wird R zuerst auf 0x32 verschoben, bevor L/V
+     * aufwachen — so gibt es keine Adresskollision auf 0x29. */
+    static const uint8_t init_order[DISTANCE_SENSOR_COUNT] = {
+        DISTANCE_SENSOR_RIGHT,
+        DISTANCE_SENSOR_LEFT,
+        DISTANCE_SENSOR_FRONT
+    };
+
     uart_print("ToF Sensoren:\r\n");
-    for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
+    for (uint8_t k = 0; k < DISTANCE_SENSOR_COUNT; k++) {
+        uint8_t i = init_order[k];
         distance_sensor_t *sensor = &sensors[i];
         tof_xshut_set(sensor->platform_id, true);
         delay_ms(TOF_STARTUP_DELAY_MS);
@@ -140,6 +150,17 @@ void distance_sensors_update(uint32_t now)
         measurement_started_ms = now;
         last_poll_ms = now;
         return;
+    }
+}
+
+void distance_sensors_flush(void)
+{
+    if (sensor_modus == SENSOR_MODUS_LIDAR) {
+        rplidar_c1_flush_scan();
+        return;
+    }
+    for (uint8_t i = 0; i < DISTANCE_SENSOR_COUNT; i++) {
+        sensors[i].valid = false;
     }
 }
 
