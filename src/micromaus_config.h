@@ -12,7 +12,7 @@
 #define GETRIEBE_UNTERSETZUNG_X10  188 /* kalibriert: 1:18,8 */
 #define POLPAARE                   3   /* am Motor geprueft */
 
-#define RAMPE_ABTRIEB_RPM_PRO_S    120 /* Beschleunigung und Bremsen am Rad */
+#define RAMPE_ABTRIEB_RPM_PRO_S    180 /* Beschleunigung und Bremsen am Rad (fluessige Kurven) */
 
 /* Gegen-EMK-Ausgleich (Closed Loop): Leerlauf 960 Rad-RPM bei 12 V -> Strang-Amplitude
  * 12 V/sqrt(3) bei 960 RPM. Bei VM = 12 V: 1000 * 12 / (sqrt(3) * 12 * 960) = 0,6 pro Rad-RPM.

@@ -16,4 +16,7 @@ bool rplidar_c1_get(distance_sensor_id_t id, distance_reading_t *reading);
  * > 0: nach links lenken, < 0: nach rechts lenken. */
 bool rplidar_c1_get_wall_tilt(distance_sensor_id_t side, int32_t *tilt_mm);
 
+/* Vordere Diagonalsektoren: vorne-links (315 Grad) und vorne-rechts (45 Grad) in mm. */
+bool rplidar_c1_get_diag(uint16_t *fl_mm, uint16_t *fr_mm);
+
 #endif

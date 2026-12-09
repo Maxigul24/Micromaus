@@ -52,6 +52,11 @@ static uint32_t tilt_sum_mm[TILT_COUNT];
 static uint16_t tilt_cnt[TILT_COUNT];
 static uint16_t pub_tilt_mm[TILT_COUNT];
 
+/* Diagonalsektoren vorne: [0]=vorne-links (315 Grad), [1]=vorne-rechts (45 Grad) */
+static uint32_t diag_sum_mm[2];
+static uint16_t diag_cnt[2];
+volatile uint16_t pub_diag_mm[2];
+
 static uint8_t pkt[5];
 static uint8_t pkt_len;
 
@@ -64,6 +69,10 @@ static void reset_current_scan(void)
     for (uint8_t i = 0; i < TILT_COUNT; i++) {
         tilt_sum_mm[i] = 0;
         tilt_cnt[i] = 0;
+    }
+    for (uint8_t i = 0; i < 2U; i++) {
+        diag_sum_mm[i] = 0;
+        diag_cnt[i] = 0;
     }
 }
 
@@ -78,6 +87,11 @@ static void publish_scan(uint32_t now)
         pub_tilt_mm[i] = (tilt_cnt[i] < 2U)
                              ? LIDAR_OUT_OF_RANGE_MM
                              : (uint16_t)(tilt_sum_mm[i] / tilt_cnt[i]);
+    }
+    for (uint8_t i = 0; i < 2U; i++) {
+        pub_diag_mm[i] = (diag_cnt[i] < 2U)
+                             ? LIDAR_OUT_OF_RANGE_MM
+                             : (uint16_t)(diag_sum_mm[i] / diag_cnt[i]);
     }
     lidar_valid = true;
     lidar_scan_count++;
@@ -166,6 +180,15 @@ static void process_sample(uint8_t b0, uint8_t b1, uint8_t b2,
         tilt_sum_mm[TILT_R_BWD] += dist_mm;
         tilt_cnt[TILT_R_BWD]++;
     }
+
+    /* Vordere Diagonalsektoren: 315 +/- 10 Grad (links) und 45 +/- 10 Grad (rechts) */
+    if (angle_deg >= 305U && angle_deg <= 325U) {
+        diag_sum_mm[0] += dist_mm;
+        diag_cnt[0]++;
+    } else if (angle_deg >= 35U && angle_deg <= 55U) {
+        diag_sum_mm[1] += dist_mm;
+        diag_cnt[1]++;
+    }
 }
 
 bool rplidar_c1_init(void)
@@ -184,6 +207,8 @@ bool rplidar_c1_init(void)
     for (uint8_t i = 0; i < TILT_COUNT; i++) {
         pub_tilt_mm[i] = LIDAR_OUT_OF_RANGE_MM;
     }
+    pub_diag_mm[0] = LIDAR_OUT_OF_RANGE_MM;
+    pub_diag_mm[1] = LIDAR_OUT_OF_RANGE_MM;
 
     delay_ms(500);
 
@@ -314,5 +339,15 @@ bool rplidar_c1_get_wall_tilt(distance_sensor_id_t side, int32_t *tilt_mm)
     if (diff > LIDAR_TILT_CLAMP_MM) diff = LIDAR_TILT_CLAMP_MM;
     if (diff < -LIDAR_TILT_CLAMP_MM) diff = -LIDAR_TILT_CLAMP_MM;
     *tilt_mm = diff;
+    return true;
+}
+
+bool rplidar_c1_get_diag(uint16_t *fl_mm, uint16_t *fr_mm)
+{
+    if (!lidar_initialized || !lidar_valid || fl_mm == 0 || fr_mm == 0) {
+        return false;
+    }
+    *fl_mm = pub_diag_mm[0];
+    *fr_mm = pub_diag_mm[1];
     return true;
 }
