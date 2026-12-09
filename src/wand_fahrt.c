@@ -45,9 +45,9 @@
 #define WAND_STABIL_ZEIT_MS      400U /* so lange stabil an Wand -> Aussenecke scharf */
 #define WAND_WECHSEL_HYST_MM     25   /* Hysterese beim Wechsel auf die naehere Wand */
 
-#define VORNE_BREMS_MM           520  /* ab 52 cm sanft Tempo reduzieren */
-#define INNENECKE_MM             320  /* frueh genug fuer engen 90-Grad-Schwenk ohne Wandkontakt */
-#define NOTSTOPP_MM              180  /* darunter sofort auf der Stelle 90 Grad drehen */
+#define VORNE_BREMS_MM           480  /* ab 48 cm sanft Tempo reduzieren */
+#define INNENECKE_MM             270  /* ab 27 cm enge 90-Grad-Kurve einleiten */
+#define NOTSTOPP_MM              160  /* darunter sofort auf der Stelle 90 Grad drehen */
 #define AUSSENECKE_FREI_MM       360  /* verfolgte Wand springt darueber -> Aussenecke! */
 #define WAND_FREI_MM             320  /* ab hier gilt Richtung an einer Innenecke als offen */
 #define TREFFER_MIN              2U   /* Entprellung Innenecke */
@@ -221,9 +221,10 @@ static bool fahre_kurve_90(int32_t richtung, int32_t v_aussen, int32_t v_innen,
         v_diff = 10;
     }
 
-    /* Zielwinkel: enger Schwenk bis ~88 Grad durchziehen, damit sie sauber parallel
-     * zur neuen Wand herauskommt; auf der Stelle ~82 Grad (+ Auslauf = ~90 Grad). */
-    int32_t ziel_mdeg = auf_stelle ? 82000 : 88000;
+    /* Zielwinkel inkl. Auslauf beim Hochrampen des inneren Rades:
+     * Beim 60/0-Schwenk dreht sie waehrend des Hochrampens (0 -> 60 RPM) noch ~16 Grad weiter,
+     * also bei ~74 Grad ausleiten -> landet sauber bei 90 Grad parallel zur neuen Wand! */
+    int32_t ziel_mdeg = auf_stelle ? 76000 : 74000;
 
     /* Exakter Encoder-Fallback fuer beliebige Bogenradien (funktioniert auch mit nur 1 Encoder):
      * Ticks am linken Rad fuer 90 Grad = TICKS_90GRAD * 2 * |links_rpm| / (v_aussen - v_innen). */
@@ -269,18 +270,11 @@ static bool fahre_kurve_90(int32_t richtung, int32_t v_aussen, int32_t v_innen,
         if (!wand_gyro_ok) {
             int32_t dl = betrag(encoder_left_get_ticks() - l0);
             int32_t dr = betrag(encoder_right_get_ticks() - r0);
-            /* Exakter Differenzwinkel ueber beide 8192-CPR-Encoder (funktioniert auch
-             * beim engen Schwenk mit v_innen = 0):
+            /* Exakter Differenzwinkel ueber beide 8192-CPR-Encoder (unabhaengig davon,
+             * welches Rad innen/aussen ist und funktioniert auch bei v_innen = 0):
              *   auf der Stelle: (dl + dr) / (2 * TICKS_90GRAD) * 90 Grad
-             *   Vorwaertsbogen: (outer - inner) / (2 * TICKS_90GRAD) * 90 Grad */
-            int32_t diff_ticks;
-            if (auf_stelle) {
-                diff_ticks = dl + dr;
-            } else {
-                int32_t outer = (richtung > 0) ? dl : dr;
-                int32_t inner = (richtung > 0) ? dr : dl;
-                diff_ticks = (outer > inner) ? (outer - inner) : 0;
-            }
+             *   Vorwaertsbogen: |dl - dr| / (2 * TICKS_90GRAD) * 90 Grad */
+            int32_t diff_ticks = auf_stelle ? (dl + dr) : betrag(dl - dr);
             if (diff_ticks > 0) {
                 winkel_mdeg = (int32_t)((int64_t)diff_ticks * 90000 / (2 * TICKS_90GRAD));
             } else if (ziel_ticks_l > 0) {
@@ -289,9 +283,9 @@ static bool fahre_kurve_90(int32_t richtung, int32_t v_aussen, int32_t v_innen,
         }
         wand_winkel_grad = winkel_mdeg / 1000;
 
-        /* Sanftes Ausleiten erst kurz vor Schluss (ab 78 Grad), damit die Kurve eng bleibt. */
-        if (!auf_stelle && winkel_mdeg > 78000 && winkel_mdeg < ziel_mdeg) {
-            int32_t fortschritt = (winkel_mdeg - 78000) * 100 / (ziel_mdeg - 78000);
+        /* Sanftes Ausleiten im letzten Stueck (ab 64 Grad). */
+        if (!auf_stelle && winkel_mdeg > 64000 && winkel_mdeg < ziel_mdeg) {
+            int32_t fortschritt = (winkel_mdeg - 64000) * 100 / (ziel_mdeg - 64000);
             int32_t v_in_blend = v_innen + (v_aussen - v_innen) * fortschritt / 200;
             motor_control_set_speed(MOTOR_LINKS,  (richtung > 0) ? v_aussen : v_in_blend);
             motor_control_set_speed(MOTOR_RECHTS, (richtung > 0) ? v_in_blend : v_aussen);
@@ -511,6 +505,8 @@ void wand_fahren(void)
     uint32_t letzte_scan_pruef_ms = fahrt_start_ms;
     /* Erste 800 ms keine Aussenecke ausloesen, damit sie sauber an der Startwand anfaehrt. */
     uint32_t letzte_kurve_ms = fahrt_start_ms + 400U;
+    uint32_t letzter_lidar_scan = rplidar_c1_get_scan_count();
+    uint32_t min_scan_fuer_ecke = letzter_lidar_scan;
     uint8_t vorne_treffer = 0;
     uint8_t aussen_treffer = 0;
 
@@ -536,15 +532,24 @@ void wand_fahren(void)
             continue;
         }
 
-        /* Sensorpruefung fuer Innen- und Aussenecken alle 50 ms. */
+        /* Sensorpruefung fuer Innen- und Aussenecken: im LiDAR-Modus NUR einmal pro
+         * wirklich neuem 360-Grad-Scan zaehlen (nie denselben alten Scan doppelt!),
+         * im ToF-Modus alle 80 ms. Nach einer Kurve erst 2 neue Scans abwarten! */
         uint16_t vorne_mm = 8190U;
         bool hat_vorne = lese_sensor(DISTANCE_SENSOR_FRONT, &vorne_mm);
+        bool ist_lidar = (distance_sensors_get_modus() == SENSOR_MODUS_LIDAR);
+        uint32_t akt_scan = rplidar_c1_get_scan_count();
+        bool neuer_messwert = ist_lidar ? (akt_scan != letzter_lidar_scan)
+                                        : (now - letzte_scan_pruef_ms >= 80U);
 
-        if (now - letzte_scan_pruef_ms >= 50U) {
+        if (neuer_messwert) {
+            letzter_lidar_scan = akt_scan;
             letzte_scan_pruef_ms = now;
 
-            /* Innenecke zaehlen */
-            if (hat_vorne && vorne_mm <= INNENECKE_MM) {
+            /* Innenecke erst pruefen, wenn nach einer Kurve 2 frische Scans da sind */
+            bool ecke_freigegeben = ist_lidar ? (akt_scan >= min_scan_fuer_ecke)
+                                              : (now >= letzte_kurve_ms);
+            if (ecke_freigegeben && hat_vorne && vorne_mm <= INNENECKE_MM) {
                 vorne_treffer++;
             } else {
                 vorne_treffer = 0;
@@ -593,7 +598,11 @@ void wand_fahren(void)
             pd.fehler_alt = 0;
             pd.letzte_ms = millis();
             stabile_wand = WAND_KEINE;
-            letzte_kurve_ms = pd.letzte_ms;
+            letzte_kurve_ms = pd.letzte_ms + 300U;
+            letzter_lidar_scan = rplidar_c1_get_scan_count();
+            /* 2 frische Scans im Geradeauslauf abwarten, damit der alte Scan aus der Kurve
+             * keine zweite/dritte Drehung (360 Grad!) ausloest. */
+            min_scan_fuer_ecke = letzter_lidar_scan + 2U;
             wand_zustand = ZUSTAND_WAND_FOLGEN;
             continue;
         }
@@ -615,7 +624,9 @@ void wand_fahren(void)
             pd.fehler_alt = 0;
             pd.letzte_ms = millis();
             stabile_wand = WAND_KEINE;
-            letzte_kurve_ms = pd.letzte_ms;
+            letzte_kurve_ms = pd.letzte_ms + 300U;
+            letzter_lidar_scan = rplidar_c1_get_scan_count();
+            min_scan_fuer_ecke = ok ? (letzter_lidar_scan + 2U) : letzter_lidar_scan;
             wand_zustand = ZUSTAND_WAND_FOLGEN;
             if (!ok) {
                 /* Falls waehrend des Aussenecken-Bogens vorne eine Wand auftauchte -> sofort Innenecke */
